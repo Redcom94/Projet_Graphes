@@ -22,7 +22,7 @@ def fitness(mapping):
 ##-------------------------------------------------------
 instance_num=1     #### Entre 1 et 9 inclue
 
-backend,circuit,n,m = instance_selector(instance_num)
+# Chargement reporte dans main / initialisation des workers (mode multi-instance).
 
 ##-------------------------------------------------------
 ##     A vous de jouer !  
@@ -37,6 +37,10 @@ backend,circuit,n,m = instance_selector(instance_num)
 # ---------------------------------------------------------------------------
 import os
 import sys
+import argparse
+import csv
+import traceback
+from datetime import datetime
 import time
 import random
 import math
@@ -60,6 +64,13 @@ try:
 except AttributeError:
     CPU = os.cpu_count() or 1
 WORKERS = max(1, min(8, int(os.environ.get("QUBIT_WORKERS", str(min(4, CPU))))))
+
+
+def load_instance(number):
+    """Chaque processus charge exactement l'instance choisie, y compris sous Windows."""
+    global instance_num, backend, circuit, n, m
+    instance_num = number
+    backend, circuit, n, m = instance_selector(number)
 
 
 def valide(p):
@@ -283,7 +294,7 @@ def distance(a,b):
 
 
 class Search:
-    def __init__(self, pool, start, deadline, rng):
+    def __init__(self, pool, start, deadline, rng, run_dir):
         self.pool = pool
         self.start = start
         self.deadline = deadline
@@ -294,7 +305,7 @@ class Search:
         self.best_cost = math.inf
         self.last_improvement = 0
         self.guide = Guide(rng, STRUCTURE and MODE != "random")
-        self.path = Path(__file__).resolve().parent / "resultats_v8_prime" / (
+        self.path = run_dir / (
             f"{GROUPE}_{'Challenge' if instance_num >= 11 else 'Instance'}_{instance_num}.txt"
         )
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -306,6 +317,10 @@ class Search:
         self.usage = {a: 0 for a in self.weights}
         self.racing_calls = 0
         self.last_record = start
+        self.stop_reason = "non termine"
+        self.history_path = self.path.with_suffix(".csv")
+        with self.history_path.open("w", newline="", encoding="utf-8") as f:
+            csv.writer(f).writerow(["time_s", "best_cost", "evaluations"])
 
     def save(self,p,c):
         # Checkpoint atomique : un fichier complet existe des la premiere evaluation.
@@ -325,6 +340,9 @@ class Search:
             self.last_improvement = self.calls
             self.last_record = time.perf_counter()
             self.save(p,c)
+            # Journal persistant : une ligne par amelioration stricte, meme si Ctrl+C ensuite.
+            with self.history_path.open("a", newline="", encoding="utf-8") as f:
+                csv.writer(f).writerow([f"{self.last_record-self.start:.6f}", c, self.calls])
             print(f"[{self.last_record-self.start:6.1f}s] meilleur observe = {c} ; "
                   f"{self.calls} evaluations",flush=True)
 
@@ -554,6 +572,7 @@ class Search:
                 self.race(self.rank()[:4],explore,3,4)
                 if MODE!="random":
                     self.race(self.rank()[:2],explore,7,4)
+        self.stop_reason = stop_reason
         print(f"Arret de l'exploration : {stop_reason} ; "
               f"{time.perf_counter()-self.start:.2f}s ; derniers essais",flush=True)
         # Derniers essais sur les meilleurs candidats. Le champion historique
@@ -577,27 +596,132 @@ class Search:
         return p,cost
 
 
+
+def plot_convergence(history_path, elapsed, number, status):
+    """Graphique sans fenetre ; le CSV reste utilisable sans matplotlib."""
+    with history_path.open(encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    if not rows:
+        return
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import MaxNLocator
+    times = [float(r["time_s"]) for r in rows]
+    costs = [int(r["best_cost"]) for r in rows]
+    fig, ax = plt.subplots(figsize=(9, 4.8), layout="constrained")
+    try:
+        ax.step(times + [max(elapsed, times[-1])], costs + [costs[-1]],
+                where="post", linewidth=2, label="Meilleur coût observé")
+        ax.scatter(times, costs, s=18, zorder=3)
+        ax.set(xlabel="Temps écoulé (s)", ylabel="Meilleur coût observé (profondeur)",
+               title=f"V8Prime — Instance {number} ({status})", xlim=(0, max(1, elapsed)))
+        ax.yaxis.set_major_locator(MaxNLocator(integer=True))
+        ax.grid(alpha=.25)
+        ax.legend(loc="best")
+        ax.annotate(f"Minimum : {costs[-1]}", (times[-1], costs[-1]),
+                    xytext=(6, 9), textcoords="offset points")
+        fig.savefig(history_path.with_suffix(".png"), dpi=160)
+    finally:
+        plt.close(fig)
+
+
+SUMMARY_FIELDS = ["instance", "status", "stop_reason", "best_cost", "evaluations",
+                  "distinct_allocations", "racing_evaluations", "last_record_s",
+                  "search_elapsed_s", "optimization_elapsed_s"]
+
+
+def run_one(number, run_dir):
+    """Un budget et un pool neufs par instance ; export meme apres Ctrl+C."""
+    load_instance(number)
+    start = time.perf_counter()
+    deadline = start + BUDGET - min(3.0, BUDGET*.05)
+    rng = random.Random(SEED)
+    print(f"Instance {number} : n={n}, m={m}, plafond={BUDGET}s, workers={WORKERS}, mode={MODE}", flush=True)
+    print(f"V8 prime : exploration minimale visee={MIN_SEARCH}s ; patience={PATIENCE}s ; "
+          "derniers essais inclus dans le plafond", flush=True)
+    pool = None
+    search = None
+    status, reason = "terminee", ""
+    try:
+        pool = mp.get_context("spawn").Pool(WORKERS, initializer=load_instance, initargs=(number,))
+        search = Search(pool, start, deadline, rng, run_dir)
+        search.run()
+        reason = search.stop_reason
+    except KeyboardInterrupt:
+        status, reason = "interrompue", "Ctrl+C"
+        print("Interruption : conservation du meilleur resultat deja observe.", flush=True)
+    except Exception as exc:
+        status, reason = "erreur", str(exc)
+        traceback.print_exc()
+    finally:
+        elapsed = time.perf_counter() - start
+        if pool is not None:
+            pool.terminate()
+            pool.join()
+        total = time.perf_counter() - start
+    row = dict(instance=number, status=status, stop_reason=reason,
+               best_cost="", evaluations=0, distinct_allocations=0, racing_evaluations=0,
+               last_record_s="", search_elapsed_s=f"{elapsed:.6f}",
+               optimization_elapsed_s=f"{total:.6f}")
+    if search is not None:
+        row.update(evaluations=search.calls, distinct_allocations=len(search.data),
+                   racing_evaluations=search.racing_calls)
+        if search.best is not None:
+            search.save(search.best, search.best_cost)
+            row.update(best_cost=search.best_cost, last_record_s=f"{search.last_record-start:.6f}")
+    with (run_dir / "bilan.csv").open("a", newline="", encoding="utf-8") as f:
+        csv.DictWriter(f, fieldnames=SUMMARY_FIELDS).writerow(row)
+    print(f"Temps total optimisation : {total:.2f}s ; statut : {status}", flush=True)
+    if search is not None and search.best is not None:
+        try:
+            plot_convergence(search.history_path, elapsed, number, status)
+            print(f"Graphique : {search.history_path.with_suffix('.png')}", flush=True)
+        except Exception as exc:
+            print(f"Graphique non genere : {exc}. Historique CSV conserve.", flush=True)
+    return status
+
+
 def main():
+    parser = argparse.ArgumentParser(description="V8Prime : une instance ou les neuf a la suite")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--all", action="store_true", help="executer les instances 1 a 9 sequentiellement")
+    modes.add_argument("--instance", type=int, choices=range(1, 10), help="choisir une instance sans modifier le fichier")
+    args = parser.parse_args()
     if (not all(math.isfinite(v) for v in (BUDGET, MIN_SEARCH, PATIENCE))
             or not 0 <= MIN_SEARCH < BUDGET or not 0 < PATIENCE < BUDGET):
-        raise ValueError("Durees finies requises : 0 <= minimum < plafond, 0 < patience < plafond")
-    start=time.perf_counter()
-    # Une marge de 3 s (ou 5 % sur les petits tests) pour fermer les workers.
-    deadline=start+BUDGET-min(3.0,BUDGET*.05)
-    rng=random.Random(SEED)
-    print(f"Instance {instance_num} : n={n}, m={m}, plafond={BUDGET}s, workers={WORKERS}, mode={MODE}",flush=True)
-    print(f"V8 prime : exploration minimale visee={MIN_SEARCH}s ; patience={PATIENCE}s ; "
-          "derniers essais inclus dans le plafond",flush=True)
-    # spawn : compatible Windows/Linux, pas de fork d'un runtime Rust multithread.
-    pool=mp.get_context("spawn").Pool(WORKERS)
-    try:
-        Search(pool,start,deadline,rng).run()
-    finally:
-        pool.terminate()
-        pool.join()
-    print(f"Temps total optimisation : {time.perf_counter()-start:.2f}s",flush=True)
+        parser.error("Durees finies requises : 0 <= minimum < plafond, 0 < patience < plafond")
+    numbers = list(range(1, 10)) if args.all else [args.instance if args.instance is not None else instance_num]
+    # source.py charge les QASM via des chemins relatifs ; toujours partir du projet.
+    root = Path(__file__).resolve().parent
+    os.chdir(root)
+    # Dossier unique : ne pas ecraser les resultats precedents, meme partiels.
+    run_dir = root / "resultats_v8_prime" / "executions" / datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    run_dir.mkdir(parents=True, exist_ok=False)
+    with (run_dir / "bilan.csv").open("w", newline="", encoding="utf-8") as f:
+        csv.DictWriter(f, fieldnames=SUMMARY_FIELDS).writeheader()
+    print(f"Instances : {numbers} ; dossier : {run_dir}", flush=True)
+    failed = False
+    for number in numbers:
+        try:
+            status = run_one(number, run_dir)
+        except KeyboardInterrupt:
+            return 130
+        except Exception as exc:
+            # Une erreur de chargement, avant la creation de Search, ne bloque pas les autres.
+            traceback.print_exc()
+            with (run_dir / "bilan.csv").open("a", newline="", encoding="utf-8") as f:
+                csv.DictWriter(f, fieldnames=SUMMARY_FIELDS).writerow(
+                    dict(instance=number, status="erreur", stop_reason=str(exc)))
+            status = "erreur"
+        if status == "interrompue":
+            print("Campagne arretee par l'utilisateur ; resultats deja enregistres.", flush=True)
+            return 130
+        failed |= status == "erreur"
+    print(f"Bilan de la campagne : {run_dir / 'bilan.csv'}", flush=True)
+    return int(failed)
 
 
 if __name__ == "__main__":
     mp.freeze_support()
-    main()
+    sys.exit(main())
