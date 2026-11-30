@@ -1,0 +1,10 @@
+instance,status,stop_reason,best_cost,evaluations,distinct_allocations,racing_evaluations,last_record_s,search_elapsed_s,optimization_elapsed_s
+1,terminee,stagnation du meilleur cout observe,21,24812,23535,1277,8.185907,600.438217,600.468413
+2,terminee,stagnation du meilleur cout observe,59,3424,2852,572,1.731147,606.081813,606.122338
+3,terminee,stagnation du meilleur cout observe,109,10111,9519,592,178.072724,602.259009,602.282030
+4,terminee,stagnation du meilleur cout observe,27,25572,23633,1939,27.967099,600.830093,600.851544
+5,terminee,stagnation du meilleur cout observe,311,6415,4607,1808,126.457619,603.279353,603.298279
+6,terminee,stagnation du meilleur cout observe,25,17565,14093,3472,1.421414,600.773932,600.787205
+7,terminee,stagnation du meilleur cout observe,22,18407,14560,3847,1.578206,600.427346,600.456150
+8,terminee,stagnation du meilleur cout observe,18,13775,11977,1798,120.938242,601.463739,601.492009
+9,terminee,stagnation du meilleur cout observe,36,16352,15285,1067,64.989845,601.119961,601.140057
