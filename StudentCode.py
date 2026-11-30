@@ -300,6 +300,10 @@ def mutate(individual, n, m):
 #  Boucle principale
 # ----------------------------------------------------------------------
 def run_evolution(instance_number):
+    import sys, qiskit, numpy, rustworkx
+    print(sys.executable, sys.version)
+    print(qiskit.__version__, qiskit.__file__)
+    print(numpy.__version__, rustworkx.__version__)
     randomGen.seed(SEED)          # reproductibilité par instance
     fitness_cache = {}
     t_debut = perf_counter()
