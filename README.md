@@ -14,18 +14,17 @@ La **V8Prime** est actuellement la meilleure version. Elle repose sur une métah
 
 
 
-### MISE A JOUR
+# MISE A JOUR
+
 ## Ce que j'ai fait 
 
 - Exécution automatique des neuf instances avec l'option `--all`.
 - Enregistrement de l'évolution du meilleur coût en fonction du temps.
 - Génération automatique des graphiques de convergence.
 - Rédaction d'une [documentation explicative de l'algorithme](docs/COMPRENDRE_ALGORITHME_V8PRIME.md), avec des schémas et des exemples.
-
-## Ce qu'il me reste à faire
-
 - Terminer les tests sur les neuf instances.
 - Ajouter les tableaux de résultats et les graphiques de convergence à la documentation.
+
 
 ## Améliorations futures
 
