@@ -5,17 +5,17 @@ from time import perf_counter
 from source import instance_selector, fitness_inner
 
 # --- PARAMÈTRES DE L'ALGORITHME ---
-POPULATION_SIZE = 20      # Nombre de solutions par génération
+POPULATION_SIZE = 100      # Nombre de solutions par génération
 GENERATIONS = 100           # Nombre max de générations
-MUTATION_RATE = 0.5        # Probabilité de mutation (50 %)
-TOURNAMENT_SIZE = 3        # Taille du tournoi pour la sélection
+MUTATION_RATE = 0.3        # Probabilité de mutation (50 %)
+TOURNAMENT_SIZE = 5        # Taille du tournoi pour la sélection
 PATIENCE = 200              # Arrêt si pas d'amélioration pendant N générations
 SEED = 42
-TEMPS_MAX_AG = 300.0       # Limite de temps par instance (secondes), None = pas de limite
+TEMPS_MAX_AG = 600      # Limite de temps par instance (secondes), None = pas de limite
 
 # --- PARAMÈTRES DU RECUIT (affinage des enfants) ---
-LOCAL_SEARCH_RATE = 0.2       # Proportion d'enfants affinés par recuit
-LOCAL_SEARCH_SECONDS = 2.0    # Durée du recuit par enfant affiné
+LOCAL_SEARCH_RATE = 0.5       # Proportion d'enfants affinés par recuit
+LOCAL_SEARCH_SECONDS = 1.0    # Durée du recuit par enfant affiné
 SA_NB_CALIBRATION = 30        # Évaluations pour calibrer T (une fois par instance)
 SA_PROBA_INITIALE = 0.3       # Acceptation initiale visée
 SA_TEMP_SECOURS = 5.0
@@ -242,7 +242,7 @@ def local_search(individual, circuit, backend, n, m, fitness_cache, temperature_
         duree_secondes=LOCAL_SEARCH_SECONDS,
         fraction_calibration=0.0,                 # pas de calibration interne
         probabilite_initiale=SA_PROBA_INITIALE,
-        temperature_secours=temperature_depart,   # utilisée comme T initiale
+        temperature_secours=temperature_depart*0.3,   # utilisée comme T initiale
         temperature_finale=min(SA_TEMP_FINALE, temperature_depart),
         graine=randomGen.randrange(2**32),
         afficher=False,
