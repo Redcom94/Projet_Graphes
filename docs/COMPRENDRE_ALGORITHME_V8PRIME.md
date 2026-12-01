@@ -1,8 +1,6 @@
-# Comprendre la V8Prime (V8′)
+# Comprendre la V8Prime
 
-**Mini-projet de graphes et optimisation combinatoire - Qubit allocation problem**
-
-Cette documentation explique l'algorithme de `StudentCodeV8Prime.py`, dans sa version avec exécution automatique des instances et graphiques de convergence. Elle est autonome : il n'est pas nécessaire d'avoir lu les documentations V7 et V8 pour comprendre le fonctionnement.
+Cette doc explique l'algorithme de `StudentCodeV8Prime.py`, dans sa version avec exécution automatique des instances et graphiques de convergence. 
 
 ## 1. Quel problème cherche-t-on à résoudre ?
 
@@ -31,9 +29,9 @@ Si deux qubits logiques interagissent mais se trouvent sur des qubits physiques 
 
 ### La véritable fonction objectif
 
-Le fichier imposé `source.py` utilise Qiskit pour transpiler le circuit avec le mapping proposé et retourne `QC.depth()`. L'objectif est de minimiser cette profondeur, **pas simplement de minimiser le nombre de SWAP ou les distances dans le graphe**.
+Le fichier imposé `source.py` utilise Qiskit pour transpiler le circuit avec le mapping proposé et retourne `QC.depth()`. L'objectif est de minimiser cette profondeur.
 
-La transpilation peut être stochastique : deux évaluations du même mapping peuvent retourner des profondeurs différentes. La V8Prime retient le **minimum effectivement observé** pour chaque mapping, puis le minimum historique parmi tous les mappings évalués.
+La transpilation peut être stochastique : deux évaluations du même mapping (ex. `[2, 0, 4]` ) peuvent retourner des profondeurs différentes. La V8Prime retient le **minimum effectivement observé** pour chaque mapping, puis le minimum historique parmi tous les mappings évalués.
 
 Exemple fictif :
 
@@ -42,7 +40,7 @@ Exemple fictif :
 | A | 41, 39, 42 | 39 |
 | B | 38, 44, 45 | 38 |
 
-B est préféré, même si ses autres évaluations sont moins bonnes. Le minimum n'est pas une garantie de reproductibilité : une nouvelle transpilation peut donner une profondeur supérieure.
+B est préféré, même si ses autres évaluations sont moins bonnes. Le min n'est pas une garantie de reproductibilité : une nouvelle transpilation peut donner une profondeur supérieure.
 
 ## 2. Vue d'ensemble : trois phases
 
@@ -76,6 +74,7 @@ flowchart TD
 Dès qu'un meilleur coût est trouvé, la solution est sauvegardée, sans attendre la phase 3. Les trois phases sont détaillées ci-dessous.
 
 ## 3. Le guide de graphe : proposer intelligemment sans remplacer fitness
+"Guide de graph est un outil d'estimation rapide qui oriente la recherche en favorisant les allocations où les qubits logiques qui interagissent le plus sont placés sur des qubits physiques proches, sans devoir appeler la fonction fitnes"
 
 Le programme exploite deux graphes :
 
@@ -99,7 +98,14 @@ flowchart LR
 
 Le guide calcule toutes les distances minimales physiques, puis utilise la pénalité `D = max(0, distance - 1)`. Deux qubits voisins ont ainsi une pénalité nulle ; une distance de 3 donne une pénalité de 2.
 
-Les interactions logiques sont pondérées suivant leur ordre d'apparition. Le code construit trois modèles, avec des paramètres de décroissance 0,12 ; 0,45 ; 10. Certains privilégient donc fortement le début du circuit, d'autres tiennent compte de presque tout le circuit.
+Les interactions logiques sont pondérées suivant leur ordre d'apparition. Le code construit trois modèles, avec des paramètres de décroissance 0,12 ; 0,45 ; 10. Certains privilégient donc fortement le début du circuit (0,12), d'autres tiennent compte de presque tout le circuit (10). Ces valeurs permettent de calculer la valeur du poids dans la formule suivante.
+![](image.png) 
+
+Avec :
+- t : indice de l'interaction dans le circuit (en commençant à 0).
+- L : nombre total d'interactions.
+- lambda : paramètre de décroissance (0,12 ; 0,45 ou 10).
+- w_t : poids obtenu pour cette interaction.
 
 Un coût indicatif s'écrit, pour le modèle `k` :
 
@@ -112,12 +118,170 @@ Il sert à classer des mouvements, à construire des mappings et à choisir des 
 **Attention :** un meilleur score du guide ne garantit pas une meilleure profondeur. C'est pourquoi des propositions aléatoires et des voisins non prioritaires sont aussi testés. Seules les évaluations de `fitness` déterminent le classement réel.
 
 ## 4. Phase 1 — Construire plusieurs points de départ
+| Constructeur | Principe | Rôle |
+|---|---|---|
+| Identité | Affecter `i` logique à `i` physique | Point de départ simple |
+| GRASP | Construction gloutonne randomisée avec le guide | Exploiter la structure |
+| SABRE | Heuristique Qiskit de placement liée au routage des portes | Proposer des placements informés |
+| VF2 | Chercher une correspondance entre graphe logique et graphe physique | Tenter un placement compatible avec les interactions |
+| Aléatoire | Tirer `n` positions physiques distinctes | Diversifier les points de départ |
 
+Avec quatre workers, le lot initial comporte huit propositions avant dédoublonnage : l'identité et sept constructions (GRASP ou aléatoires). Le code tente ensuite une amorce VF2 et trois amorces SABRE. Un constructeur Qiskit peut échouer ou ne pas retourner de mapping valide : la recherche continue avec les autres solutions.
+
+Les constructeurs proposent uniquement des mappings, tous notés par la même fonction `fitness` officielle. Les meilleurs reçoivent quelques réévaluations avant le début de la boucle principale.
 ### 4.1. GRASP : construction gloutonne randomisée
 
-GRASP (*Greedy Randomized Adaptive Search Procedure*) combine une construction informée et de l'aléatoire.
+GRASP (*Greedy Randomized Adaptive Search Procedure*) combine une construction informée et de l'aléatoire. Fonctionnement en deux étapes : construction et amélioration.
 
-À chaque étape, le code privilégie les qubits logiques ayant beaucoup d'interactions, notamment avec ceux déjà placés. Il choisit au hasard parmi les trois qubits logiques les mieux classés (ou moins s'il en reste moins). Il classe ensuite les positions physiques libres selon leur proximité pondérée avec les qubits déjà affectés, avec un petit terme de centralité. Une position est tirée parmi les 1, 2 ou 3 meilleures selon la taille choisie de la liste restreinte de candidats (RCL).
+Le principe est de construire progressivement un mapping en choisissant **au hasard parmi les meilleurs candidats proposés par le guide de graphe**.
+
+## 1. Situation de départ
+
+On souhaite placer quatre qubits logiques sur cinq qubits physiques.
+
+### Graphe logique
+
+Les nombres sur les arêtes représentent les poids des interactions (valeurs fictives pour simplifier l'exemple).
+
+```mermaid
+flowchart LR
+    q0((q0)) ---|10| q1((q1))
+    q0 ---|6| q2((q2))
+    q1 ---|3| q3((q3))
+    q2 ---|2| q3
+```
+
+### Graphe physique
+
+```mermaid
+flowchart LR
+    p0((0)) --- p1((1)) --- p2((2)) --- p3((3)) --- p4((4))
+```
+
+Le mapping est initialement vide : `[?, ?, ?, ?]`.
+
+## 2. Placer le premier qubit
+
+On calcule la somme des poids des interactions de chaque qubit logique.
+
+| Qubit | Somme des poids |
+|---|---:|
+| q0 | 10 + 6 = 16 |
+| q1 | 10 + 3 = 13 |
+| q2 | 6 + 2 = 8 |
+| q3 | 3 + 2 = 5 |
+
+GRASP choisit au hasard parmi les trois qubits les mieux classés : q0, q1 et q2. Supposons que q0 soit choisi.
+
+Comme aucun qubit n'est encore placé, le guide favorise les positions physiques centrales. Supposons que la position 2 soit choisie parmi les meilleures positions.
+
+**Mapping : `[2, ?, ?, ?]`**
+
+## 3. Placer le deuxième qubit
+
+On privilégie maintenant les qubits qui interagissent avec ceux déjà placés. Supposons que q1 soit choisi.
+
+q1 interagit fortement avec q0 (poids 10). Comme q0 occupe la position 2, les positions 1 et 3 sont particulièrement intéressantes : elles sont directement voisines de 2.
+
+Supposons que GRASP choisisse la position 3.
+
+**Mapping : `[2, 3, ?, ?]`**
+
+## 4. Placer les qubits restants
+
+Supposons que q2 soit choisi ensuite. Il interagit avec q0 (poids 6). La position 1 est libre et directement voisine de la position 2, occupée par q0. On choisit cette position.
+
+**Mapping : `[2, 3, 1, ?]`**
+
+Il reste q3 à placer et deux positions libres : 0 et 4. Le guide tient compte des interactions de q3 avec q1 et q2. Dans cet exemple, la position 4 est la plus intéressante selon le guide.
+
+**Mapping final : `[2, 3, 1, 4]`**
+
+```mermaid
+flowchart LR
+    p0((0 libre)) --- p1((1 : q2)) --- p2((2 : q0)) --- p3((3 : q1)) --- p4((4 : q3))
+```
+
+Dans la V8Prime, à chaque étape :
+- le qubit logique est tiré au hasard parmi les trois meilleurs qubits restants (ou moins s'il en reste moins de trois) ;
+- la position physique est tirée au hasard parmi les meilleures positions libres, dans une liste restreinte de taille 1, 2 ou 3 (RCL).
+
+Cette part d'aléatoire permet de construire des mappings différents à chaque appel de GRASP, tout en exploitant les graphes.
+
+La construction est maintenant terminée. La V8Prime effectue ensuite jusqu'à 24 échanges améliorants selon le guide, puis évalue l'allocation avec la véritable fonction `fitness` de Qiskit.
+
+
+## 5. Amélioration locale (interne à GRASP)
+Une fois le mapping construit, GRASP essaie de l'améliorer **avant toute évaluation avec `fitness`**.
+Le guide de graphe permet de tester rapidement des échanges sans effectuer de transpilation.
+
+### 1. Exemple de départ
+
+Supposons que GRASP ait construit le mapping **`[2, 3, 0, 4]`** (une variante de l'exemple précédent, pour illustrer une amélioration).
+
+```mermaid
+flowchart LR
+    p0((0 : q2)) --- p1((1 libre)) --- p2((2 : q0)) --- p3((3 : q1)) --- p4((4 : q3))
+```
+
+Le guide pénalise les interactions entre qubits éloignés. Pour chaque interaction, on multiplie son poids par la pénalité `max(0, distance - 1)`.
+
+| Interaction | Poids | Distance physique | Pénalité | Contribution |
+|---|---:|---:|---:|---:|
+| q0 — q1 | 10 | 1 | 0 | 0 |
+| q0 — q2 | 6 | 2 | 1 | 6 |
+| q1 — q3 | 3 | 1 | 0 | 0 |
+| q2 — q3 | 2 | 4 | 3 | 6 |
+| **Total (coût du guide)** | | | | **12** |
+
+### 2. Tester les échanges possibles
+
+Le programme considère deux types de mouvements :
+
+- échanger les positions physiques de deux qubits logiques ;
+- déplacer un qubit logique vers une position physique libre.
+
+Pour chaque mouvement, il calcule la variation du coût du guide : `delta = nouveau coût - ancien coût`. Un delta négatif signifie une amélioration.
+
+Voici quelques mouvements possibles depuis notre mapping de coût 12 :
+
+| Mouvement | Mapping obtenu | Coût du guide | Delta |
+|---|---|---:|---:|
+| Échanger q0 et q1 | `[3, 2, 0, 4]` | 21 | +9 |
+| Déplacer q3 vers la position libre 1 | `[2, 3, 0, 1]` | 9 | -3 |
+| **Déplacer q2 vers la position libre 1** | **`[2, 3, 1, 4]`** | **4** | **-8** |
+
+Dans cet exemple, il existe dix mouvements admissibles (six échanges entre qubits et quatre déplacements vers la position libre). Le code examine les variations de tous ces mouvements et choisit celui qui diminue le plus le coût.
+
+### 3. Appliquer le meilleur échange
+
+Le meilleur mouvement consiste à déplacer q2 de la position 0 vers la position 1.
+
+
+| Interaction | Poids | Nouvelle distance | Pénalité | Contribution |
+|---|---:|---:|---:|---:|
+| q0 — q1 | 10 | 1 | 0 | 0 |
+| q0 — q2 | 6 | 1 | 0 | 0 |
+| q1 — q3 | 3 | 1 | 0 | 0 |
+| q2 — q3 | 2 | 3 | 2 | 4 |
+| **Total (coût du guide)** | | | | **4** |
+
+Le coût indicatif passe donc de **12 à 4**, sans appeler Qiskit.
+
+### 4. Répéter jusqu'à l'arrêt
+
+Après chaque échange accepté, le programme recalcule les variations de tous les mouvements possibles depuis le nouveau mapping.
+
+Deux conditions permettent de terminer cette recherche locale :
+
+- aucun mouvement n'améliore suffisamment le coût du guide (dans le code, la meilleure variation est supérieure ou égale à `-1e-9`) ;
+- 24 échanges améliorants ont déjà été effectués.
+
+
+*Implémentation : `Guide.grasp()`, `Guide.full()` et `Guide.deltas()` dans `StudentCodeV8Prime.py`.*
+
+
+
 
 ```mermaid
 flowchart TD
@@ -131,39 +295,317 @@ flowchart TD
     G --> H[Évaluer avec fitness]
 ```
 
-La dernière descente améliore le coût indicatif du graphe, non directement la profondeur Qiskit. Il s'agit d'une construction inspirée de GRASP, intégrée dans la métaheuristique globale.
+### 4.2. SABRE, VF2
+SABRE et VF2 sont **deux algorithmes distincts**, déjà disponibles dans Qiskit. Dans la V8Prime, ils complètent GRASP et les constructions aléatoires : chacun peut proposer un mapping qui sera ensuite évalué avec la fonction `fitness` officielle.
 
-### 4.2. SABRE, VF2 et diversité initiale
+## 1. SABRE
 
-| Constructeur | Principe | Rôle |
+### Principe
+
+SABRE (*SWAP-Based BidiREctional heuristic search*) cherche un placement initial qui limite les opérations SWAP nécessaires pour réaliser le circuit sur la machine.
+
+Un SWAP échange l'état de deux qubits physiques voisins : cela modifie les positions des qubits logiques au cours du routage.
+
+Contrairement à GRASP, qui utilise notre guide de graphe, `SabreLayout` s'appuie sur le routage du circuit : il tient compte de la succession des portes et exploite des parcours dans les deux sens.
+
+### Exemple simple
+
+Prenons trois qubits logiques et trois positions physiques disposées en ligne.
+
+```mermaid
+flowchart LR
+    p0((0)) --- p1((1)) --- p2((2))
+```
+
+Le circuit contient successivement deux interactions :
+
+1. q0 avec q1 ;
+2. q1 avec q2.
+
+**Étape 1 — Partir d'un mapping initial**
+
+Supposons que SABRE commence avec `[0, 2, 1]`.
+
+```mermaid
+flowchart LR
+    a(("0 : q0")) --- b(("1 : q2")) --- c(("2 : q1"))
+```
+
+q0 et q1 ne sont pas voisins : la première interaction nécessite un déplacement.
+
+**Étape 2 — Simuler le routage vers l'avant**
+
+Un choix possible consiste à effectuer un SWAP entre les positions 1 et 2.
+
+```mermaid
+flowchart LR
+    a(("0 : q0")) --- b(("1 : q1")) --- c(("2 : q2"))
+```
+
+On obtient `[0, 1, 2]`. Les deux interactions peuvent maintenant être réalisées entre voisins. Le placement à la fin de ce parcours est donc `[0, 1, 2]`.
+
+**Étape 3 — Parcourir le circuit en sens inverse**
+
+SABRE réutilise le placement final comme point de départ pour un routage en sens inverse. Ici, il considère d'abord q1–q2, puis q0–q1.
+
+Avec `[0, 1, 2]`, les deux interactions sont déjà possibles sans SWAP. Ce parcours suggère donc un meilleur placement initial pour le circuit original.
+
+**Étape 4 — Répéter et retenir un placement prometteur**
+
+SABRE peut répéter ces parcours aller-retour et essayer plusieurs placements de départ. Le placement `[0, 1, 2]` serait ici un bon candidat, puisqu'il permet un routage sans SWAP.
+
+Cet exemple est fictif : il illustre le principe, pas une trace réelle de Qiskit ni l'ensemble de ses règles de sélection de SWAP.
+
+```mermaid
+flowchart TD
+    A[Placement initial] --> B[Routage vers l'avant]
+    B --> C[Placement final]
+    C --> D[Routage en sens inverse]
+    D --> E[Placement initial ajusté]
+    E --> F{Encore des itérations ?}
+    F -->|Oui| B
+    F -->|Non| G[Proposer un mapping]
+```
+
+### SABRE dans notre V8Prime
+
+Nous utilisons la classe `SabreLayout` de Qiskit, sans réimplémenter son algorithme :
+
+```python
+algo = SabreLayout(cmap, seed=arg, max_iterations=3,
+                   layout_trials=4, swap_trials=4, skip_routing=True)
+```
+
+| Paramètre | Signification |
+|---|---|
+| `max_iterations=3` | Nombre d'itérations aller-retour par essai |
+| `layout_trials=4` | Quatre essais de placement initial aléatoire |
+| `swap_trials=4` | Quatre essais de routage par itération |
+| `seed=arg` | Graine utilisée pour varier les essais |
+| `skip_routing=True` | Récupérer le placement sans appliquer le routage au circuit de sortie ; les simulations internes restent effectuées |
+
+Qiskit choisit un placement selon son critère interne lié au nombre de SWAP. Notre V8Prime récupère uniquement le mapping initial proposé, puis calcule sa profondeur avec `fitness`. Minimiser les SWAP et minimiser la profondeur ne sont pas exactement le même objectif.
+
+
+## 2. VF2
+
+### Principe
+
+VF2 cherche à retrouver le graphe des interactions logiques à l'intérieur du graphe physique. C'est un problème de correspondance de sous-graphes. Qiskit utilise une variante appelée VF2++.
+
+L'objectif est de placer tous les qubits logiques de manière que chaque paire qui interagit soit directement connectée sur la machine. Si cela réussit, aucun SWAP de routage n'est nécessaire pour ces interactions.
+
+### Exemple simple
+
+Reprenons les interactions q0–q1 et q1–q2.
+
+```mermaid
+flowchart LR
+    q0((q0)) --- q1((q1)) --- q2((q2))
+```
+
+Cette fois, la machine possède cinq positions physiques.
+
+```mermaid
+flowchart LR
+    p0((0)) --- p1((1)) --- p2((2)) --- p3((3)) --- p4((4))
+```
+
+**Étape 1 — Choisir une correspondance possible**
+
+Pour illustrer la recherche, supposons que VF2 commence par placer q1 sur la position 2. Le qubit q1 doit être voisin des deux autres qubits.
+
+Mapping partiel : `[?, 2, ?]`.
+
+**Étape 2 — Respecter les connexions**
+
+Les voisins physiques de 2 sont 1 et 3. On peut donc placer q0 sur 1 et q2 sur 3.
+
+```mermaid
+flowchart LR
+    p0((0)) --- p1(("1 : q0")) --- p2(("2 : q1")) --- p3(("3 : q2")) --- p4((4))
+```
+
+Mapping obtenu : `[1, 2, 3]`.
+
+| Interaction logique | Connexion physique | Respectée ? |
 |---|---|---|
-| Identité | Affecter `i` à `i` | Point de départ simple |
-| GRASP | Construction gloutonne randomisée avec le guide | Exploiter la structure |
-| SABRE | Heuristique Qiskit de placement liée au routage des portes | Proposer des placements informés |
-| VF2 | Chercher une correspondance entre graphe logique et graphe physique | Tenter un placement compatible avec les interactions |
-| Aléatoire | Tirer `n` positions physiques distinctes | Diversifier les points de départ |
+| q0–q1 | 1–2 | Oui |
+| q1–q2 | 2–3 | Oui |
 
-Avec quatre workers, le lot initial comporte huit propositions avant dédoublonnage : l'identité et sept constructions (GRASP ou aléatoires). Le code tente ensuite une amorce VF2 et trois amorces SABRE. Un constructeur Qiskit peut échouer ou ne pas retourner de mapping valide : la recherche continue avec les autres solutions.
+Ce mapping est une correspondance valide. D'autres sont possibles, par exemple `[0, 1, 2]`.
 
-Les constructeurs proposent uniquement des mappings, tous notés par la même fonction `fitness` officielle. Les meilleurs reçoivent quelques réévaluations avant le début de la boucle principale.
+Si un choix partiel empêche de poursuivre, VF2 peut revenir en arrière et essayer une autre correspondance. Les vérifications de compatibilité permettent d'écarter des branches impossibles sans énumérer toutes les allocations complètes.
+
+Le choix de q1 en premier est illustratif ; ce n'est pas une règle imposée à VF2++.
+
+### Et si aucune correspondance n'existe ?
+
+Reprenons le graphe logique à quatre qubits utilisé dans notre exemple de GRASP (on ignore les poids pour VF2) :
+
+```mermaid
+flowchart LR
+    q0((q0)) --- q1((q1))
+    q1 --- q3((q3))
+    q3 --- q2((q2))
+    q2 --- q0
+```
+
+Il forme un cycle. Le graphe physique en ligne de cinq positions ne contient aucun cycle. On ne peut donc pas conserver simultanément les quatre connexions logiques par un placement fixe de qubits distincts.
+
+VF2 ne peut pas trouver de mapping parfait dans ce cas. Cela ne signifie pas que le circuit est inexécutable : un routage avec des SWAP reste possible, par exemple avec SABRE.
+
+```mermaid
+flowchart TD
+    A[Graphes logique et physique] --> B[Construire une correspondance partielle]
+    B --> C{Connexions respectées ?}
+    C -->|Non| D[Revenir en arrière et essayer autrement]
+    D --> B
+    C -->|Oui| E{Tous les qubits placés ?}
+    E -->|Non| B
+    E -->|Oui| F[Mapping compatible]
+    D -->|Recherche épuisée ou limite atteinte| G[Aucun mapping retourné]
+```
+
+### VF2 dans notre V8Prime
+
+```python
+algo = VF2Layout(coupling_map=cmap, seed=arg, call_limit=15000)
+```
+
+`call_limit=15000` limite l'effort de la recherche de correspondance. Ce n'est pas un nombre d'appels à notre fonction `fitness`, ni une durée en secondes.
+
+Si Qiskit ne renvoie pas de placement (absence de correspondance, limite atteinte ou autre échec), la V8Prime continue avec les autres constructeurs. Une absence de résultat sous une limite de recherche n'est pas une preuve d'impossibilité.
+
+Un placement parfait au sens des connexions ne garantit pas la profondeur minimale. Notre fonction `fitness` reste seule responsable du score réel.
+
+## 3. Leur place dans la phase 1 de la V8Prime
+
+Avec quatre workers et les paramètres habituels, voici l'ordre suivi :
+
+1. Proposer l'identité et sept mappings construits par GRASP ou aléatoirement, puis les évaluer.
+2. Soumettre une tentative VF2 et trois tentatives SABRE (avec des graines distinctes tirées par notre générateur aléatoire), dans un lot parallèle.
+3. Récupérer les mappings valides disponibles et les évaluer avec `fitness`, sans réévaluer les doublons à ce stade.
+4. Effectuer quelques réévaluations des meilleurs candidats (racing).
+5. Choisir la meilleure solution observée comme point de départ de la phase 2.
+
+```mermaid
+flowchart TD
+    A[Identité, GRASP et aléatoire] --> B[Évaluation fitness]
+    B --> C[Une tentative VF2 et trois tentatives SABRE]
+    C --> D[Évaluer les nouveaux mappings valides]
+    D --> E[Quelques réévaluations des meilleurs]
+    E --> F[Choisir la solution courante]
+    F --> G[Phase 2 : recherche hybride]
+```
+
+NOTE : SABRE peut également être rappelé pendant la phase 2, lorsque la recherche stagne, pour proposer de nouveaux points de départ. VF2 n'est tenté qu'à l'initialisation dans cette implémentation.
+
 
 ## 5. Phase 2 — Améliorer les solutions sans rester bloqué
 
-### 5.1. Mémoire, archive et solution courante
+### 5.1. Mémoire, archive, élites et solution courante
 
-Il faut distinguer trois notions :
+À la fin de la phase 1, nous disposons de plusieurs allocations évaluées avec `fitness`. Pendant la phase 2, nous allons en créer beaucoup d'autres. Pour organiser cette recherche, la V8Prime utilise une mémoire, une archive, des élites, une solution courante et un record historique.
 
-| Notion | Fonction |
-|---|---|
-| `current` | Mapping de départ de la trajectoire actuelle ; il peut se dégrader temporairement |
-| Archive et élites | Ensemble de candidats compétitifs, puis sélection de mappings de qualité suffisamment différents |
-| `best`, `best_cost` | Record historique, qui ne peut jamais se dégrader |
+#### 1. La mémoire : conserver toutes les solutions testées
 
-`data` conserve toutes les observations de chaque mapping ; `keys` mémorise son minimum et sert au classement. Les évaluations ordinaires évitent les mappings déjà visités. Le racing autorise explicitement leur réévaluation.
+La mémoire (`data`) conserve chaque mapping évalué ainsi que tous les coûts obtenus pour ce mapping. Comme Qiskit peut retourner des coûts différents pour un même mapping, on conserve également son meilleur coût dans `keys`.
 
-L'archive de travail est ramenée aux 240 meilleurs candidats lorsqu'elle dépasse 320 entrées (au moment du nettoyage). Parmi les 100 premiers de cette archive, le programme sélectionne jusqu'à 12 élites suffisamment différentes : leur distance de Hamming (nombre d'affectations différentes) doit être d'au moins `max(2, n//5)`.
+Exemple fictif avec quatre qubits logiques et cinq qubits physiques :
 
-Cela permet de repartir de plusieurs régions de l'espace des solutions plutôt que toujours du champion. Ce fonctionnement présente une inspiration mémétique (recombinaison et amélioration locale), mais n'est pas un algorithme génétique classique à générations fixes.
+| Mapping | Allocation | Coûts observés (`data`) | Coût retenu (`keys`) |
+|---|---|---|---:|
+| A | `[0, 1, 2, 3]` | 24, 20, 23 | 20 |
+| B | `[0, 1, 2, 4]` | 21, 25 | 21 |
+
+La mémoire permet de savoir si un mapping a déjà été testé. On évite normalement de le réévaluer, sauf lorsque le racing décide de lui donner de nouveaux essais.
+
+#### 2. L'archive : limiter le nombre de solutions à trier
+
+Au cours de la recherche, la mémoire peut contenir des milliers de mappings. Les trier tous à chaque itération serait inutilement coûteux.
+
+L'archive est donc un ensemble de travail plus petit :
+
+- Chaque mapping évalué est ajouté à l'archive.
+- Au début d'une itération, si l'archive contient plus de 320 mappings, elle est triée par coût croissant et seuls les 240 meilleurs sont conservés.
+- Les mappings retirés de l'archive restent dans la mémoire (`data` et `keys`).
+
+```mermaid
+flowchart TD
+    A[Nouveau mapping évalué] --> B[Mise à jour de la mémoire]
+    A --> C[Ajout à l'archive]
+    C --> D{Plus de 320 mappings au nettoyage ?}
+    D -->|Oui| E[Conserver les 240 meilleurs]
+    D -->|Non| F[Conserver l'archive actuelle]
+    E --> G[Archive de travail]
+    F --> G
+```
+
+Les valeurs 320 et 240 sont des paramètres choisis pour limiter le travail de classement, et non des valeurs optimales démontrées.
+
+#### 3. Les élites : sélectionner de bonnes solutions différentes
+
+Au début de chaque itération de la phase 2, après le nettoyage éventuel de l'archive, le programme examine ses 100 meilleurs mappings (ou tous s'il y en a moins). Il en sélectionne jusqu'à 12 : les élites.
+
+On ne prend pas simplement les 12 meilleurs, car ils pourraient être presque identiques. On veut des solutions de bonne qualité **et suffisamment différentes** pour explorer plusieurs régions de l'espace des solutions.
+
+Pour mesurer cette différence, on utilise la distance de Hamming : le nombre de positions où deux mappings diffèrent.
+
+```text
+A = [0, 1, 2, 3]
+B = [0, 1, 2, 4]
+              ^       1 différence
+
+A = [0, 1, 2, 3]
+C = [3, 2, 0, 1]
+     ^  ^  ^  ^       4 différences
+```
+
+Le seuil de distance est `max(2, n//5)`, où `n` est le nombre de qubits logiques et `//` la division entière. Par exemple, pour 20 qubits logiques, deux élites doivent différer sur au moins 4 affectations.
+
+Chaque nouveau candidat doit être suffisamment différent de **toutes** les élites déjà retenues.
+
+Les élites servent notamment à choisir des points de départ, à générer des candidats et à effectuer des croisements. Leur liste est recalculée au cours de la recherche.
+
+#### 4. La solution courante : le mapping sur lequel on travaille
+
+La solution courante (`current`) est le mapping utilisé comme point de départ de la trajectoire de recherche actuelle.
+
+À la fin de la phase 1, après les premières réévaluations, le meilleur mapping de l'archive devient la solution courante. Pendant la phase 2, on essaie de l'améliorer en générant de nouveaux mappings (notamment par recherche locale). D'autres candidats peuvent également être générés à partir des élites.
+
+La solution courante peut changer de trois manières :
+
+- Un meilleur candidat est trouvé : il devient la solution courante.
+- Un candidat de même coût, ou parfois de coût supérieur, est accepté selon la règle inspirée du recuit simulé.
+- Lors d'un redémarrage, on repart d'une élite pour explorer une autre région.
+
+#### 5. Le record historique : ne jamais perdre la meilleure solution
+
+`best` contient le mapping ayant donné le meilleur coût depuis le début de l'exécution ; `best_cost` contient ce coût.
+
+Le record est actualisé dès qu'une évaluation (même une réévaluation) donne un coût strictement inférieur. Il est indépendant de la solution courante : accepter une moins bonne solution ne fait pas perdre le record.
+
+#### 6. Comment ces éléments travaillent ensemble
+
+```mermaid
+flowchart TD
+    I[Phase 1 : mappings initiaux évalués] --> C[Choisir la meilleure solution comme current]
+    I --> M[Mémoire et archive]
+    M --> T[Nettoyer et classer l'archive]
+    T --> E[Sélectionner jusqu'à 12 élites diversifiées]
+    E --> P[Générer des candidats à partir de current ou des élites]
+    C --> P
+    P --> V[Évaluer les candidats avec fitness et racing]
+    V --> R[Actualiser le record si le coût diminue]
+    V --> M
+    V --> U[Mettre à jour current selon les règles de recherche]
+    U --> C2[Solution courante pour le prochain tour]
+    C2 --> P
+```
+
+La mémoire, l'archive et le record sont mis à jour à chaque évaluation. Les élites sont sélectionnées au début de chaque tour de la boucle principale. Le schéma résume leurs relations ; les redémarrages et le choix adaptatif des opérateurs sont détaillés dans les sections suivantes.
+
 
 ### 5.2. Les sept opérateurs
 
@@ -282,22 +724,7 @@ Cette stratégie crée un compromis : davantage de réévaluations augmente les 
 
 ## 7. Parallélisation — quatre workers, une recherche
 
-```mermaid
-flowchart TD
-    M[Processus principal : choix des mappings, archive, record]
-    M --> L[Lot de candidats]
-    L --> W1[Worker 1 - fitness]
-    L --> W2[Worker 2 - fitness]
-    L --> W3[Worker 3 - fitness]
-    L --> W4[Worker 4 - fitness]
-    W1 --> R[Retour des coûts]
-    W2 --> R
-    W3 --> R
-    W4 --> R
-    R --> M
-```
-
-La recherche est de type maître-travailleurs, **pas quatre algorithmes indépendants**. Le processus principal construit les lots et traite les résultats ; les workers calculent principalement `fitness` et, ponctuellement, des propositions SABRE/VF2. Les lots sont soumis avec `multiprocessing.Pool.apply_async` ; le parent relève les résultats disponibles sans attendre indéfiniment une tâche lente.
+Le processus principal construit les lots et traite les résultats ; les workers calculent principalement `fitness` et, ponctuellement, des propositions SABRE/VF2. Les lots sont soumis avec `multiprocessing.Pool.apply_async` ; le parent relève les résultats disponibles sans attendre indéfiniment une tâche lente.
 
 Le mode `spawn` est utilisé pour Windows. Chaque worker charge l'instance courante grâce à l'initialiseur du pool. Un nouveau pool est créé pour chaque instance. Les quatre workers par défaut (ou moins si le CPU disponible est inférieur) n'impliquent pas un gain garanti de facteur quatre : le chargement, les transferts, la génération des candidats et le coût de Qiskit interviennent également.
 
@@ -343,18 +770,6 @@ Toutes les instances 1 à 9 successivement, avec quatre workers au sein de chacu
 .\.venv310\Scripts\python.exe StudentCodeV8Prime.py --all
 ```
 
-Pour une campagne en arrière-plan sous PowerShell, depuis la racine du projet :
-
-```powershell
-Start-Process -FilePath ".\.venv310\Scripts\python.exe" `
-    -ArgumentList "-u StudentCodeV8Prime.py --all" `
-    -WorkingDirectory (Get-Location).Path `
-    -RedirectStandardOutput "execution_v8prime.log" `
-    -RedirectStandardError "erreurs_v8prime.log" `
-    -WindowStyle Hidden
-```
-
-Consulter l'avancement avec `Get-Content execution_v8prime.log -Tail 20 -Wait` (Ctrl+C arrête cette consultation, pas le calcul détaché). Éviter de mettre le PC en veille. Pour un arrêt interactif propre, préférer le lancement normal dans un terminal et Ctrl+C dans ce terminal.
 
 Les durées peuvent être personnalisées avant le lancement :
 
@@ -364,7 +779,7 @@ $env:QUBIT_LONG_MIN_SECONDS = "600"
 $env:QUBIT_LONG_PATIENCE_SECONDS = "300"
 ```
 
-Ces paramètres sont par instance, pas pour la campagne entière. Neuf instances peuvent donc représenter jusqu'à environ trois heures d'optimisation au plafond, hors chargements et exports. La contrainte future de 10 minutes pour 3 instances nécessite une autre configuration et des tests spécifiques.
+Ces paramètres sont par instance. Neuf instances peuvent donc représenter jusqu'à environ trois heures d'optimisation au plafond, hors chargements et exports. La contrainte future de 10 minutes pour 3 instances nécessite une autre configuration et des tests spécifiques.
 
 ### 9.1. Fichiers générés
 
@@ -389,23 +804,6 @@ resultats_v8_prime/
 
 Chaque campagne possède un dossier distinct afin de ne pas écraser les anciens résultats. Ctrl+C arrête la campagne ; les records déjà enregistrés sont conservés, et le programme essaie de produire le bilan et le graphique de l'instance interrompue. Un arrêt forcé du processus peut empêcher ces dernières opérations. Les instances non encore lancées n'ont pas de ligne de résultat. Les fichiers permettent de suivre les progrès mais ne constituent pas une reprise de l'état interne de la recherche.
 
-## 10. Premiers résultats expérimentaux
-
-Résultats issus des logs transmis pour la V8Prime **avant l'ajout du mode automatique**. Ils ne constituent pas une nouvelle campagne de tests. Les données manquantes restent non renseignées.
-
-| Instance | Minimum observé | Temps du record (s) | Temps total (s) | Évaluations | Statut dans les logs |
-|---:|---:|---:|---:|---:|---|
-| 1 | 20 | 25,5 | ≥ 420,6 | ≥ 23 367 | Fin non documentée |
-| 2 | — | — | — | — | Non documentée |
-| 3 | 108 | 576,3 | 877,18 | 23 241 | Terminée |
-| 4 | — | — | — | — | Non documentée |
-| 5 | 307 | 307,0 | 609,85 | 8 748 | Terminée |
-| 6 | — | — | — | — | Non documentée |
-| 7 | 22 | 2,1 | — | ≥ 9 | Interrompue |
-| 8 | 18 | 54,2 | ≥ 120,2 | ≥ 4 390 | Interrompue |
-| 9 | 37 | 202,6 | 600,59 | 18 946 | Terminée |
-
-Les bornes inférieures sont les dernières valeurs visibles dans les logs, et non la durée ou le nombre d'évaluations exacts lors de l'interruption.
 
 ### Exemple d'interprétation : instance 9
 
@@ -440,9 +838,3 @@ Une comparaison rigoureuse des versions doit utiliser le même critère, le mêm
 ## 12. À retenir pour expliquer l'algorithme à l'oral
 
 La V8Prime construit plusieurs allocations initiales à l'aide de GRASP, SABRE, VF2 et de l'aléatoire. Elle conserve des solutions élites diversifiées, puis alterne recherche locale, reconstruction ALNS, recombinaison et perturbations. Les opérateurs sont sélectionnés en fonction de leur efficacité observée. Le recuit simulé et les redémarrages permettent de sortir de certains minima locaux. Les évaluations sont réalisées en parallèle avec la fonction Qiskit officielle, et quelques candidats sont réévalués par racing pour tenter d'améliorer leur minimum. Le meilleur coût historique est sauvegardé en continu. La recherche s'arrête sur stagnation ou à l'approche du plafond de temps.
-
-**Les mécanismes d'optimisation restent ceux de la V8Prime précédente.** Les ajouts du nouveau fichier concernent le chargement multi-instance, la journalisation, les graphiques et la gestion des campagnes. Ils ne constituent pas une nouvelle stratégie de recherche, même si les opérations d'écriture peuvent légèrement modifier le nombre d'évaluations effectuées dans un budget donné.
-
----
-
-Sources de cette documentation : code de la nouvelle `StudentCodeV8Prime.py`, fonction `fitness_inner` de `source.py`, logs de la campagne V8Prime partielle transmis précédemment. Pour l'historique des versions et les liens détaillés avec les méthodes du cours : [Documentation V7](DOCUMENTATION_V7.md) et [Documentation V8](DOCUMENTATION_V8.md). Les exemples de mappings et de mouvements pédagogiques sont fictifs. Les nouveaux graphiques et le mode automatique restent à valider sur les instances Qiskit réelles ; aucun nouveau résultat expérimental n'est inventé ici.
