@@ -1,0 +1,9 @@
+RAPPORT EXPERIMENTAL TABU SEARCH
+============================================================
+Algorithme : improved
+Instances : [1, 2, 3]
+Repetitions : 1
+Iterations : 80
+Candidats : 24
+Duree tabou : 7
+Seed initiale : 42

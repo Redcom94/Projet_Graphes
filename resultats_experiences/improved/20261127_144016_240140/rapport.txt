@@ -1,0 +1,42 @@
+RAPPORT EXPERIMENTAL TABU SEARCH
+============================================================
+Algorithme : improved
+Instances : [1, 2, 3]
+Repetitions : 1
+Iterations : 80
+Candidats : 24
+Duree tabou : 7
+Seed initiale : 42
+
+------------------------------------------------------------
+Instance 1
+n = 12, m = 16
+Fitness minimale : 28
+Fitness moyenne : 28
+Ecart-type : 0
+Temps moyen : 11.609 s
+Seed gagnante : 42
+Repetition gagnante : 1
+Mapping : [11, 2, 15, 10, 13, 1, 5, 14, 9, 0, 3, 12]
+
+------------------------------------------------------------
+Instance 2
+n = 16, m = 16
+Fitness minimale : 59
+Fitness moyenne : 59
+Ecart-type : 0
+Temps moyen : 27.3008 s
+Seed gagnante : 42
+Repetition gagnante : 1
+Mapping : [11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 10, 9, 8, 6, 7]
+
+------------------------------------------------------------
+Instance 3
+n = 10, m = 16
+Fitness minimale : 112
+Fitness moyenne : 112
+Ecart-type : 0
+Temps moyen : 26.5443 s
+Seed gagnante : 42
+Repetition gagnante : 1
+Mapping : [14, 3, 12, 2, 4, 5, 11, 8, 6, 10]

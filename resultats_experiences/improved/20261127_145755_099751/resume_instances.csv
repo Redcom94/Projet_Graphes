@@ -1,0 +1,2 @@
+﻿instance,n,m,repetitions,best_fitness,best_seed,best_repetition,mean_fitness,std_fitness,mean_time_s,best_mapping
+9,25,27,3,42,43,2,46.6667,5.0332,37.3535,"[1, 6, 17, 7, 4, 0, 2, 3, 8, 5, 11, 14, 16, 19, 22, 26, 25, 24, 23, 21, 18, 15, 13, 10, 12]"
