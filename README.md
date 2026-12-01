@@ -1,34 +1,25 @@
-# Nom de méthode : méthode hybride adaptative
-
+# Méthode hybride adaptative
 
 ## État actuel du projet
 
-La **V8Prime** est actuellement la meilleure version. Elle repose sur une métaheuristique hybride adaptative, avec un temps de recherche prolongé et une sélection basée sur le meilleur coût observé plutôt que sur la médiane.
+La **V8Prime** repose sur une métaheuristique hybride adaptative qui cherche à minimiser la profondeur du circuit en conservant le meilleur coût observé.
 
-## Ce que je vais faire
+## Documentation
 
-- Afficher les résulats dans la doc 
-- Automatiser l'exécution des neuf instances.
-- Générer des graphiques représentant l'évolution du meilleur coût en fonction du temps.
+- [Résumé des étapes de l'algorithme](docs/ETAPES_V8PRIME.md)
+- [Explication détaillée de l'algorithme](docs/COMPRENDRE_ALGORITHME_V8PRIME.md)
+- [Résultats expérimentaux et graphiques](docs/RESULTATS_V8PRIME.md)
 
-## Améliorations futures
-- Améliorer les performances sous la contrainte initiale de 10 min pour 3 instances.
+Le résumé des étapes sert d'overview de l'algo tandis que le second détaille tous l'algo ( et les sous algo utilisés comme GRASP,...)
+## Ce qui est fait
 
-
-
-
-# MISE A JOUR
-
-## Ce que j'ai fait 
-
-- Exécution automatique des neuf instances avec l'option `--all`.
-- Enregistrement de l'évolution du meilleur coût en fonction du temps.
+- Développement de la V8Prime.
+- Exécution automatique des neuf instances (`--all`).
 - Génération automatique des graphiques de convergence.
-- Rédaction d'une [documentation explicative de l'algorithme](docs/COMPRENDRE_ALGORITHME_V8PRIME.md), avec des schémas et des exemples.
-- Terminer les tests sur les neuf instances.
-- Ajouter les tableaux de résultats et les graphiques de convergence à la documentation.
-
+- Documentation du fonctionnement de l'algorithme.
 
 ## Améliorations futures
 
-- Améliorer les performances sous la contrainte de **10 minutes par instances**.
+- Améliorer les performances sous la contrainte de **10 minutes par instance**.
+- Étudier et optimiser les paramètres fixés dans l'algorithme.
+- Améliorer les stratégies de recherche et de diversification.
