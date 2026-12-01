@@ -1,3 +1,6 @@
+# Nom de méthode : méthode hybride adaptative
+
+
 ## État actuel du projet
 
 La **V8Prime** est actuellement la meilleure version. Elle repose sur une métaheuristique hybride adaptative, avec un temps de recherche prolongé et une sélection basée sur le meilleur coût observé plutôt que sur la médiane.
