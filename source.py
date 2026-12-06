@@ -113,7 +113,7 @@ def instance_selector(instance_num):
         backend = backend_selector(16)
         instance_num = 1
         
-    qasmfile = f".\Instances\Instance_{instance_num}.qasm"  ###### Il est possible de cette ligne soit problèmatique.
+    qasmfile = f"./Instances/Instances/Instance_{instance_num}.qasm"  ###### Il est possible de cette ligne soit problèmatique.
     circuit = QuantumCircuit().from_qasm_file(qasmfile)
     circuit.remove_final_measurements()
     
@@ -122,12 +122,12 @@ def instance_selector(instance_num):
     
     return backend,circuit,n,m
 
-def fitness_inner(mapping,circuit,backend):
+def fitness_inner(mapping,circuit,backend, seed):
     qr=circuit.qregs[0]
     init_mapping = {qr[i]:mapping[i] for i in range(len(mapping))}
     init_mapping = Layout(init_mapping)
 
-    pm = generate_preset_pass_manager(3,backend,initial_layout=init_mapping)
+    pm = generate_preset_pass_manager(3,backend,initial_layout=init_mapping, seed_transpiler = seed)
     pm.layout.remove(1)
     pm.layout.remove(1)
 
