@@ -1,13 +1,21 @@
+import os
+# 1 thread interne par processus : c'est nous qui parallélisons
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS",
+           "MKL_NUM_THREADS", "RAYON_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
 import math
 import random
 import sys
+import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor
 from time import perf_counter
 from source import instance_selector, fitness_inner
 
 # --- PARAMÈTRES DE L'ALGORITHME ---
 POPULATION_SIZE = 100      # Nombre de solutions par génération
 GENERATIONS = 100           # Nombre max de générations
-MUTATION_RATE = 0.3        # Probabilité de mutation (50 %)
+MUTATION_RATE = 0.3        # Probabilité de mutation (30 %)
 TOURNAMENT_SIZE = 5        # Taille du tournoi pour la sélection
 PATIENCE = 200              # Arrêt si pas d'amélioration pendant N générations
 SEED = 42
@@ -20,6 +28,9 @@ SA_NB_CALIBRATION = 30        # Évaluations pour calibrer T (une fois par insta
 SA_PROBA_INITIALE = 0.3       # Acceptation initiale visée
 SA_TEMP_SECOURS = 5.0
 SA_TEMP_FINALE = 0.1
+
+# --- PARALLÉLISATION ---
+N_WORKERS = os.cpu_count() or 1   # mettre cpu_count()-1 pour garder de la marge
 
 randomGen = random.Random(SEED)
 
@@ -201,7 +212,7 @@ def recuit_simule(evaluer, nb_qubits, nb_positions, duree_secondes=300,
 
 
 # ----------------------------------------------------------------------
-#  Évaluation avec cache
+#  Évaluation avec cache (processus principal)
 # ----------------------------------------------------------------------
 def evaluate_individual(mapping, circuit, backend, fitness_cache):
     """Évalue un individu avec le cache pour éviter de re-transpiler."""
@@ -232,25 +243,65 @@ def calibrer_instance(circuit, backend, n, m, fitness_cache):
 
 
 # ----------------------------------------------------------------------
-#  Affinage par recuit V4 (remplace l'ancienne local_search)
+#  Affinage par recuit V4 (exécuté dans les workers)
 # ----------------------------------------------------------------------
-def local_search(individual, circuit, backend, n, m, fitness_cache, temperature_depart):
+def local_search(individual, evaluer, n, m, temperature_depart, graine):
     """Affine un individu par le recuit V4, limité à LOCAL_SEARCH_SECONDS."""
-    evaluer = lambda mapping: evaluate_individual(mapping, circuit, backend, fitness_cache)
     meilleure, _ = recuit_simule(
         evaluer, n, m,
         duree_secondes=LOCAL_SEARCH_SECONDS,
-        fraction_calibration=0.0,                 # pas de calibration interne
+        fraction_calibration=0.0,                     # pas de calibration interne
         probabilite_initiale=SA_PROBA_INITIALE,
-        temperature_secours=temperature_depart*0.3,   # utilisée comme T initiale
+        temperature_secours=temperature_depart * 0.3, # utilisée comme T initiale
         temperature_finale=min(SA_TEMP_FINALE, temperature_depart),
-        graine=randomGen.randrange(2**32),
+        graine=graine,
         afficher=False,
-        stagnation_secondes=1e9,                  # pas de relance sur un si court recuit
+        stagnation_secondes=1e9,                      # pas de relance sur un si court recuit
         min_restant_relance_secondes=1e9,
         solution_initiale=individual,
     )
     return meilleure
+
+
+# ----------------------------------------------------------------------
+#  Code exécuté dans les processus workers
+# ----------------------------------------------------------------------
+_W = {}
+
+def _init_worker(instance_number):
+    backend, circuit, n, m = instance_selector(instance_number)
+    _W.update(backend=backend, circuit=circuit, n=n, m=m,
+              cache={}, nouveaux={})
+
+def _evaluer_worker(mapping):
+    t = tuple(mapping)
+    cache = _W["cache"]
+    if t not in cache:
+        score = fitness_inner(list(mapping), _W["circuit"], _W["backend"], SEED)
+        cache[t] = score
+        _W["nouveaux"][t] = score
+    return cache[t]
+
+def _tache_score(mapping):
+    _W["nouveaux"] = {}
+    score = _evaluer_worker(mapping)
+    return score, _W["nouveaux"]
+
+def _tache_affinage(args):
+    individu, graine, temperature_depart = args
+    _W["nouveaux"] = {}
+    meilleure = local_search(individu, _evaluer_worker, _W["n"], _W["m"],
+                             temperature_depart, graine)
+    return meilleure, _evaluer_worker(meilleure), _W["nouveaux"]
+
+
+def evaluate_many(executor, individus, cache):
+    """Évalue en parallèle les individus absents du cache."""
+    a_evaluer = list({tuple(i) for i in individus if tuple(i) not in cache})
+    for t, (score, nouveaux) in zip(a_evaluer, executor.map(_tache_score, a_evaluer)):
+        cache.update(nouveaux)
+        cache[t] = score
+    return [cache[tuple(i)] for i in individus]
 
 
 # ----------------------------------------------------------------------
@@ -300,7 +351,7 @@ def mutate(individual, n, m):
 #  Boucle principale
 # ----------------------------------------------------------------------
 def run_evolution(instance_number):
-    import sys, qiskit, numpy, rustworkx
+    import qiskit, numpy, rustworkx
     print(sys.executable, sys.version)
     print(qiskit.__version__, qiskit.__file__)
     print(numpy.__version__, rustworkx.__version__)
@@ -320,48 +371,61 @@ def run_evolution(instance_number):
     best_overall_score = float('inf')
     stagnation = 0
 
-    for gen in range(GENERATIONS):
-        scores = [evaluate_individual(ind, circuit, backend, fitness_cache) for ind in population]
+    ctx = mp.get_context("spawn")
+    with ProcessPoolExecutor(max_workers=N_WORKERS, mp_context=ctx,
+                             initializer=_init_worker,
+                             initargs=(instance_number,)) as executor:
 
-        min_score = min(scores)
-        best_in_gen = population[scores.index(min_score)]
+        for gen in range(GENERATIONS):
+            scores = evaluate_many(executor, population, fitness_cache)
 
-        if min_score < best_overall_score:
-            best_overall_score = min_score
-            best_overall_mapping = best_in_gen.copy()
-            stagnation = 0
-        else:
-            stagnation += 1
+            min_score = min(scores)
+            best_in_gen = population[scores.index(min_score)]
 
-        print(f"Génération {gen} | Meilleur score (profondeur) : {min_score} "
-              f"| {perf_counter() - t_debut:.0f} s")
+            if min_score < best_overall_score:
+                best_overall_score = min_score
+                best_overall_mapping = best_in_gen.copy()
+                stagnation = 0
+            else:
+                stagnation += 1
 
-        if stagnation >= PATIENCE:
-            print(f"Arrêt anticipé : pas d'amélioration depuis {PATIENCE} générations.")
-            break
-        if TEMPS_MAX_AG is not None and perf_counter() - t_debut >= TEMPS_MAX_AG:
-            print("Arrêt : limite de temps atteinte.")
-            break
+            print(f"Génération {gen} | Meilleur score (profondeur) : {min_score} "
+                  f"| {perf_counter() - t_debut:.0f} s")
 
-        new_population = [best_overall_mapping.copy()]   # élitisme
+            if stagnation >= PATIENCE:
+                print(f"Arrêt anticipé : pas d'amélioration depuis {PATIENCE} générations.")
+                break
+            if TEMPS_MAX_AG is not None and perf_counter() - t_debut >= TEMPS_MAX_AG:
+                print("Arrêt : limite de temps atteinte.")
+                break
 
-        while len(new_population) < POPULATION_SIZE:
-            p1 = select_parent(population, scores)
-            p2 = select_parent(population, scores)
+            # 1) Génération des enfants (rapide, processus principal).
+            #    La graine de chaque recuit est tirée ici, juste après le test
+            #    LOCAL_SEARCH_RATE, comme dans la version séquentielle : le flux
+            #    de nombres aléatoires du processus principal reste identique.
+            enfants, a_affiner = [], []
+            while len(enfants) < POPULATION_SIZE - 1:
+                p1 = select_parent(population, scores)
+                p2 = select_parent(population, scores)
+                child = mutate(crossover(p1, p2, n, m), n, m)
+                if randomGen.random() < LOCAL_SEARCH_RATE:
+                    a_affiner.append((len(enfants), randomGen.randrange(2**32)))
+                enfants.append(child)
 
-            child = crossover(p1, p2, n, m)
-            child = mutate(child, n, m)
+            # 2) Affinage par recuit en parallèle
+            taches = [(enfants[i], graine, temperature_depart)
+                      for i, graine in a_affiner]
+            for (i, _), (res, score, nouveaux) in zip(
+                    a_affiner, executor.map(_tache_affinage, taches)):
+                enfants[i] = res
+                fitness_cache.update(nouveaux)
+                fitness_cache[tuple(res)] = score
 
-            if randomGen.random() < LOCAL_SEARCH_RATE:
-                child = local_search(child, circuit, backend, n, m,
-                                     fitness_cache, temperature_depart)
+            population = [best_overall_mapping.copy()] + enfants   # élitisme
 
-            new_population.append(child)
+        # Évaluation finale de la dernière population
+        scores = evaluate_many(executor, population, fitness_cache)
 
-        population = new_population
-
-    # Évaluation finale de la dernière population
-    scores = [evaluate_individual(ind, circuit, backend, fitness_cache) for ind in population]
     min_score = min(scores)
     if min_score < best_overall_score:
         best_overall_score = min_score
