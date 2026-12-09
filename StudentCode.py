@@ -14,7 +14,7 @@ from source import instance_selector, fitness_inner
 
 # --- PARAMÈTRES DE L'ALGORITHME ---
 POPULATION_SIZE = 100      # Nombre de solutions par génération
-GENERATIONS = 100           # Nombre max de générations
+GENERATIONS = 1000           # Nombre max de générations
 MUTATION_RATE = 0.3        # Probabilité de mutation (30 %)
 TOURNAMENT_SIZE = 5        # Taille du tournoi pour la sélection
 PATIENCE = 200              # Arrêt si pas d'amélioration pendant N générations
